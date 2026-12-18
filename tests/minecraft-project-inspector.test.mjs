@@ -1865,3 +1865,28 @@ test("limits post-edit refreshes to Minecraft build and descriptor files", () =>
   assert.equal(isRelevantEdit("src/main/java/example/Feature.java"), false);
   assert.equal(isRelevantEdit("README.md"), false);
 });
+
+test("combines direct, library, and bundled coordinates without stale evidence after editing", async () => {
+  const root = await temporaryProject({
+    "settings.gradle.kts": 'rootProject.name = "fixture"',
+    "build.gradle.kts": `dependencies {
+      implementation("net.fabricmc:fabric-loader:0.19.2")
+      compileOnly(libs.paper)
+      compileOnly(libs.bundles.proxy)
+      // compileOnly("dev.folia:folia-api:1.21.1")
+    }`,
+    "gradle/libs.versions.toml": `[libraries]
+paper = { module = "io.papermc.paper:paper-api", version = "1.21.1" }
+proxy = { module = "com.velocitypowered:velocity-api", version = "3.4.0" }
+[bundles]
+proxy = ["proxy"]
+`,
+  });
+  const report = await inspectMinecraftProject(root);
+  assert.deepEqual([...report.targets].sort(), ["fabric", "paper", "velocity"]);
+  for (const target of report.targets) {
+    assert.deepEqual(report.evidence[target], ["build.gradle.kts"]);
+  }
+  await writeFile(join(root, "build.gradle.kts"), 'dependencies { compileOnly(libs.paper) }');
+  assert.deepEqual((await inspectMinecraftProject(root)).targets, ["paper"]);
+});
