@@ -994,54 +994,19 @@ function gradleDependencyDeclarations(block) {
   };
 }
 
-function declaredGradleCoordinateStrings(name, text) {
-  const activeText = activeBuildFileText(name, text);
-  if (name === "libs.versions.toml") return [];
-  if (
-    !["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].includes(
-      name,
-    )
-  ) {
-    return [];
+function declaredGradleDependencies(name, text) {
+  const coordinates = new Set();
+  const aliases = new Set();
+  const bundleAliases = new Set();
+  if (["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].includes(name)) {
+    for (const block of gradleNamedBlocks(activeBuildFileText(name, text), "dependencies")) {
+      const declared = gradleDependencyDeclarations(block);
+      for (const value of declared.coordinates) coordinates.add(value);
+      for (const value of declared.aliases) aliases.add(value);
+      for (const value of declared.bundleAliases) bundleAliases.add(value);
+    }
   }
-
-  return [...new Set(
-    gradleNamedBlocks(activeText, "dependencies").flatMap((block) =>
-      gradleDependencyDeclarations(block).coordinates,
-    ),
-  )];
-}
-
-function declaredGradleLibraryAliases(name, text) {
-  if (
-    !["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].includes(
-      name,
-    )
-  ) {
-    return [];
-  }
-  const activeText = activeBuildFileText(name, text);
-  return [...new Set(
-    gradleNamedBlocks(activeText, "dependencies").flatMap((block) =>
-      gradleDependencyDeclarations(block).aliases,
-    ),
-  )];
-}
-
-function declaredGradleBundleAliases(name, text) {
-  if (
-    !["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].includes(
-      name,
-    )
-  ) {
-    return [];
-  }
-  const activeText = activeBuildFileText(name, text);
-  return [...new Set(
-    gradleNamedBlocks(activeText, "dependencies").flatMap((block) =>
-      gradleDependencyDeclarations(block).bundleAliases,
-    ),
-  )];
+  return { coordinates, aliases, bundleAliases };
 }
 
 function declaredGradlePluginAliases(name, text) {
@@ -1175,13 +1140,14 @@ function resolvedVersionCatalogSignals(records, projectRoot) {
   for (const record of records) {
     const definitions = definitionsForRecord(record);
     const recordCoordinates = new Set();
-    for (const alias of declaredGradleLibraryAliases(record.name, record.text)) {
+    const { aliases, bundleAliases } = declaredGradleDependencies(record.name, record.text);
+    for (const alias of aliases) {
       const coordinate = uniqueCatalogDefinition(definitions.libraries, alias);
       if (!coordinate) continue;
       recordCoordinates.add(coordinate);
       coordinates.add(coordinate);
     }
-    for (const alias of declaredGradleBundleAliases(record.name, record.text)) {
+    for (const alias of bundleAliases) {
       const bundleCoordinates = resolveCatalogBundle(
         definitions,
         alias,
@@ -1212,10 +1178,12 @@ function resolvedVersionCatalogSignals(records, projectRoot) {
 
 function coordinateSetHas(coordinates, groupId, artifactId) {
   const prefix = `${groupId}:${artifactId}`.toLowerCase();
-  return [...coordinates].some((coordinate) => {
+  const versionPrefix = prefix + ":";
+  for (const coordinate of coordinates) {
     const normalized = coordinate.toLowerCase();
-    return normalized === prefix || normalized.startsWith(`${prefix}:`);
-  });
+    if (normalized === prefix || normalized.startsWith(versionPrefix)) return true;
+  }
+  return false;
 }
 
 function recordsHaveMinecraftBuildSignal(records, projectRoot) {
@@ -1321,7 +1289,7 @@ function languageBuildFileText(name, text) {
     for (const value of structuralGradleCallStrings(activeText, ["mappings", "parchment"])) {
       fragments.push(value);
     }
-    fragments.push(...declaredGradleCoordinateStrings(name, activeText));
+    fragments.push(...declaredGradleDependencies(name, activeText).coordinates);
     return fragments.join("\n");
   }
   if (name === "libs.versions.toml") return "";
@@ -1333,7 +1301,7 @@ function languageBuildFileText(name, text) {
 
 function platformBuildFileText(name, text) {
   if (name === "pom.xml") return activeMavenProjectDependencies(text);
-  return declaredGradleCoordinateStrings(name, text).join("\n");
+  return [...declaredGradleDependencies(name, text).coordinates].join("\n");
 }
 
 function hasMavenDependency(text, groupId, artifactId) {
@@ -1358,14 +1326,6 @@ function hasGradlePlugin(name, text, pluginIds) {
   return pluginIds.some((pluginId) => declaredIds.has(pluginId.toLowerCase()));
 }
 
-function hasGradleCoordinate(name, text, groupId, artifactId) {
-  const prefix = `${groupId}:${artifactId}`.toLowerCase();
-  return declaredGradleCoordinateStrings(name, text).some((coordinate) => {
-    const normalized = coordinate.toLowerCase();
-    return normalized === prefix || normalized.startsWith(`${prefix}:`);
-  });
-}
-
 function buildFileHasRootSignal(name, text) {
   if (name === "pom.xml") {
     return MINECRAFT_MAVEN_DEPENDENCIES.some(([groupId, artifactId]) =>
@@ -1387,8 +1347,9 @@ function buildFileHasRootSignal(name, text) {
   if (hasGradlePlugin(name, activeText, MINECRAFT_GRADLE_PLUGIN_IDS)) {
     return true;
   }
+  const { coordinates } = declaredGradleDependencies(name, activeText);
   return MINECRAFT_MAVEN_DEPENDENCIES.some(([groupId, artifactId]) =>
-    hasGradleCoordinate(name, activeText, groupId, artifactId),
+    coordinateSetHas(coordinates, groupId, artifactId),
   );
 }
 
@@ -2572,7 +2533,7 @@ export async function inspectMinecraftProject(rootPath) {
       hasGradlePlugin(name, activeText, [
         "net.neoforged.moddev",
         "net.neoforged.gradle.userdev",
-      ]) || hasGradleCoordinate(name, activeText, "net.neoforged", "neoforge")
+      ]) || coordinateSetHas(declaredGradleDependencies(name, activeText).coordinates, "net.neoforged", "neoforge")
     );
     });
 
@@ -2592,10 +2553,11 @@ export async function inspectMinecraftProject(rootPath) {
     ].includes(name)
       ? activeBuildFileText(name, text)
       : "";
+    const { coordinates } = declaredGradleDependencies(name, gradleText);
     const recordCatalogCoordinates = catalogSignals.coordinatesByPath.get(record.path) ?? new Set();
     const recordCatalogPluginIds = catalogSignals.pluginIdsByPath.get(record.path) ?? new Set();
     const usesDependency = (groupId, artifactId) =>
-      hasGradleCoordinate(name, gradleText, groupId, artifactId) ||
+      coordinateSetHas(coordinates, groupId, artifactId) ||
       coordinateSetHas(recordCatalogCoordinates, groupId, artifactId) ||
       (name === "pom.xml" && hasMavenDependency(text, groupId, artifactId));
     const usesPlugin = (pluginIds) =>
